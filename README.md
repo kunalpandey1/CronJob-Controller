@@ -1,121 +1,187 @@
-# project
-// TODO(user): Add simple overview of use/purpose
+# CronJob controller tutorial
 
-## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+This Kubebuilder project adds a namespaced `CronJob` API to Kubernetes. You write a schedule and a Job template. At each scheduled time, the tutorial controller creates a Kubernetes `batch/v1` Job, and the Job controller starts a Pod to run your container. The two included samples let you watch this happen in a local Kind cluster.
 
-## Getting Started
+Use `apiVersion: batch.tutorial.kubebuilder.io/v1` in your manifests. Kubernetes also has a built-in CronJob with the same kind name. The commands below use `cronjobs.batch.tutorial.kubebuilder.io` to select the tutorial API explicitly.
 
-### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
+## Architecture
 
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
+```mermaid
+flowchart TD
+    CLI["kubectl apply -f config/samples/hello-every-two-minutes.yaml"]
+    API["Kubernetes API server"]
+    CM["cert-manager"]
+    subgraph System["project-system namespace"]
+        Service["project-webhook-service"]
+        Secret["webhook-server-cert Secret"]
+        subgraph Manager["project-controller-manager Pod"]
+            Hooks["Defaulting and validating webhooks"]
+            Controller["CronJob reconciler"]
+        end
+    end
+    subgraph Workload["default namespace · sample workload"]
+        CR["CronJob CR · hello-every-two-minutes"]
+        Job["batch/v1 Job"]
+        Pod["Pod running BusyBox"]
+    end
+    JobController["Kubernetes Job controller"]
 
-```sh
-make docker-build docker-push IMG=<some-registry>/project:tag
+    CLI --> API
+    API -->|Admission request over HTTPS| Service
+    Service -->|Port 9443| Hooks
+    CM -.->|Issues serving certificate| Secret
+    Secret -.->|Mounted TLS key and certificate| Hooks
+    API -->|Persists admitted CR| CR
+    CR -->|Watch event| Controller
+    Controller -->|Updates status| CR
+    Controller -->|Creates owned Job when due| Job
+    Job -->|Watch event| JobController
+    JobController -->|Creates Pod from Job template| Pod
+    Job -->|Change triggers reconciliation| Controller
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+When you apply the sample, the API server sends it through admission. The webhooks supply defaults and validate the schedule before the API server saves the CR. The dotted arrows show how the webhook server gets its HTTPS credentials.
 
-**Install the CRDs into the cluster:**
+At the next even-numbered minute, the reconciler uses the CR's Job template to create a Job in the same namespace. The Kubernetes Job controller starts a Pod and records the outcome on the Job. That update triggers the tutorial reconciler to refresh the CronJob's status and apply its history limits. All resource watches and writes go through the API server.
 
-```sh
-make install
-```
+## Deploy to Kind
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
+Run the commands from the repository root. You need Go 1.26.0 or later, Make, Docker with the daemon running, Kind, and kubectl. The first build downloads dependencies, and the Kind node needs access to the cert-manager and sample container images.
 
-```sh
-make deploy IMG=<some-registry>/project:tag
-```
+### 1. Select the tutorial cluster
 
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
+List your local clusters with `kind get clusters`. If `cronjob-tutorial` already exists, skip creation. For a fresh cluster, run:
 
 ```sh
-kubectl apply -k config/samples/
+kind create cluster --name cronjob-tutorial --wait 2m
 ```
 
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
+Select its kubectl context for the rest of the walkthrough:
 
 ```sh
-kubectl delete -k config/samples/
+kubectl config use-context kind-cronjob-tutorial
+kubectl get nodes
 ```
 
-**Delete the APIs(CRDs) from the cluster:**
+Look for `cronjob-tutorial-control-plane` with status `Ready`. The Makefile uses this current context for installation and deployment.
+
+### 2. Set up webhook certificates
+
+The API server calls the controller's webhooks over HTTPS. The deployment mounts its serving certificate from the `webhook-server-cert` Secret in `project-system`. cert-manager creates this Secret from the project's Certificate resource.
+
+On a fresh tutorial cluster, install the cert-manager release pinned in the project's end-to-end tests. If cert-manager is already installed and available, continue to step 3.
 
 ```sh
-make uninstall
+kubectl apply --server-side -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.1/cert-manager.yaml
+kubectl wait -n cert-manager --for=condition=Available deployment --all --timeout=3m
 ```
 
-**UnDeploy the controller from the cluster:**
+### 3. Build, load, and deploy the controller
 
 ```sh
-make undeploy
+export IMG=kunal13/cronjob-controller:v0.1.0
+make docker-build
+kind load docker-image "$IMG" --name cronjob-tutorial
+make deploy
 ```
 
-## Project Distribution
+Keep these commands in the same shell so Make picks up the exported image name. Loading the image copies the local build into Kind. For a new build, choose a new tag and repeat this sequence so the Deployment rolls out the updated image.
 
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
+`make deploy` applies the CRD, RBAC, manager Deployment, Services, certificate resources, and webhook configurations. To install just the CRD, use `make install`. Both targets use server-side apply.
 
 ```sh
-make build-installer IMG=<some-registry>/project:tag
+kubectl wait --for=condition=Established crd/cronjobs.batch.tutorial.kubebuilder.io --timeout=1m
+kubectl wait -n project-system --for=condition=Ready certificate/project-serving-cert --timeout=2m
+kubectl rollout status -n project-system deployment/project-controller-manager --timeout=3m
 ```
 
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
+### 4. Run the sample CronJobs
 
-2. Using the installer
+| Sample | Schedule | What the container does |
+| --- | --- | --- |
+| [cronjob-sample](config/samples/batch_v1_cronjob.yaml) | Every minute | Prints the date and a greeting |
+| [hello-every-two-minutes](config/samples/hello-every-two-minutes.yaml) | Every even-numbered minute | Prints `Hello from my second CronJob` |
 
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
+The sample Kustomization currently lists `batch_v1_cronjob.yaml`. Apply that bundle and the second file individually to create both CRs in `default`:
 
 ```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/project/<tag or branch>/dist/install.yaml
+kubectl apply -n default -k config/samples
+kubectl apply -f config/samples/hello-every-two-minutes.yaml
+kubectl get cronjobs.batch.tutorial.kubebuilder.io -n default
+kubectl get jobs -n default -w
 ```
 
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
+Wait for the next scheduled minute. Job names look like `hello-every-two-minutes-<unix-timestamp>`. Press Ctrl+C to stop watching. Replace the example Job name below with the completed Job's name to see the output from that run.
 
 ```sh
-kubebuilder edit --plugins=helm/v2-alpha
+kubectl logs -n default job/hello-every-two-minutes-1796618280
 ```
 
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
+## Write another CR under config/samples
 
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
+1. Copy the working template with `cp config/samples/hello-every-two-minutes.yaml config/samples/hello-every-five-minutes.yaml`.
+2. In the copy, set `metadata.name` to `hello-every-five-minutes` and `spec.schedule` to `"*/5 * * * *"`. Give each CR a unique name in its namespace. Applying a manifest with the same name updates the existing CR.
+3. Change the container's `command` to `["echo", "Hello from the five-minute job"]`. Keep the custom API version and the rest of the template.
+4. Apply and inspect the new CR:
 
-## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
+```sh
+kubectl apply -f config/samples/hello-every-five-minutes.yaml
+kubectl describe cronjobs.batch.tutorial.kubebuilder.io hello-every-five-minutes -n default
+```
 
-**NOTE:** Run `make help` for more information on all potential `make` targets
+To include the new CR whenever someone runs `kubectl apply -k config/samples`, add `- hello-every-five-minutes.yaml` under `resources` in [the sample Kustomization](config/samples/kustomization.yaml). Keep the scaffold marker in place. The running controller discovers new CRs automatically.
 
-More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
+## CronJob fields and scheduling
+
+| Field under `spec` | Behavior |
+| --- | --- |
+| `schedule` | Required cron expression. The five fields are minute, hour, day of month, month, and day of week. Quote the expression in YAML. |
+| `jobTemplate` | Required Kubernetes Job template. Set the container image and command under `spec.template.spec.containers` inside the template. |
+| `startingDeadlineSeconds` | How late a missed run may start. For example, `60` gives the controller one minute after the scheduled time to start it. |
+| `concurrencyPolicy` | `Allow` permits overlapping Jobs (default). `Forbid` holds off while a previous Job is active. `Replace` requests deletion of active Jobs before creating the new one. |
+| `suspend` | Set to `true` to pause new runs. Jobs already running can finish. Defaults to `false`. |
+| `successfulJobsHistoryLimit` | Number of completed successful Jobs to retain. Webhook default is `3`. |
+| `failedJobsHistoryLimit` | Number of failed Jobs to retain. Webhook default is `1`. |
+
+On create or update, the admission webhooks fill in defaults and validate the schedule and name. Names can be up to 52 characters so the generated Job name has room for the timestamp. During reconciliation, the controller lists owned Jobs, updates `status.active`, `status.lastScheduleTime`, and conditions, prunes finished Jobs according to the history limits, and calculates the next run. Watching owned Jobs lets it update status when a run finishes.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| CRD apply fails with `metadata.annotations: Too long` | Use the repository's `make install` or `make deploy`. Client-side apply can exceed the annotation size limit when it copies the embedded Job schema into the last-applied annotation. |
+| Pod stays in `ContainerCreating` with `FailedMount` for `webhook-server-cert` | Check `kubectl describe certificate project-serving-cert -n project-system`. Verify cert-manager is available, then rerun `make deploy` with your image exported. The kubelet retries the mount when the Secret appears. |
+| Manager shows `ImagePullBackOff` | Check the image tag in `kubectl describe deployment project-controller-manager -n project-system`. Load that exact image into the named Kind cluster. |
+| Rollout times out | Run `kubectl describe pods -n project-system -l control-plane=controller-manager` and read the Events section. Once the container starts, read its logs with `kubectl logs -n project-system deployment/project-controller-manager -c manager`. |
+| The sample CR exists but no Job appears | Inspect the CR with `kubectl get cronjobs.batch.tutorial.kubebuilder.io cronjob-sample -n default -o yaml`. Check its schedule, suspension flag, conditions, and the controller logs. The debug message about sleeping until the next run includes the scheduled time. |
+
+## Development and distribution
+
+| Path | Contents |
+| --- | --- |
+| [api/v1](api/v1) | CronJob spec, status, and schema markers |
+| [internal/controller](internal/controller) | Reconciliation, scheduling, and Job ownership |
+| [internal/webhook/v1](internal/webhook/v1) | Admission defaults and validation |
+| [cmd/main.go](cmd/main.go) | Manager startup and registration |
+| [config/default](config/default) | Kustomize entry point used by the deployment |
+| [config/samples](config/samples) | Example custom resources |
+| [Makefile](Makefile) | Build, test, install, and release targets |
+
+After changing API types or markers, run `make manifests generate` to regenerate manifests and DeepCopy code. After Go changes, run `make lint-fix` and `make test`. The tests use Ginkgo, Gomega, and envtest. For an end-to-end check, `make test-e2e` uses a dedicated Kind cluster named `project-test-e2e` by default and deletes it after a successful run. Select the tutorial context again before resuming the walkthrough.
+
+For controller-only development on a fresh cluster, select its context, run `make install`, then run `ENABLE_WEBHOOKS=false make run` in a terminal. This starts the reconciler on your machine using your kubeconfig. Use the in-cluster walkthrough above to exercise webhook defaulting and validation. Stop the local process with Ctrl+C before deploying a manager against the same cluster.
+
+To distribute the controller, set `IMG` to a tagged image in a registry you can push to, then run `make docker-build docker-push` and `make build-installer`. The latter writes `dist/install.yaml`. With cert-manager available and the image accessible, recipients can install the bundle with `kubectl apply --server-side -f dist/install.yaml`. Run `make help` for other targets.
+
+## Cleanup
+
+To stop just the two sample schedules and remove their owned Jobs:
+
+```sh
+kubectl delete -n default -f config/samples/batch_v1_cronjob.yaml -f config/samples/hello-every-two-minutes.yaml
+```
+
+To remove the entire tutorial installation from the selected cluster, run `make undeploy`. This deletes the CRD and its custom resources across namespaces, along with the project namespace and manager. To discard the dedicated Kind cluster and everything in it, run `kind delete cluster --name cronjob-tutorial`.
 
 ## License
 
