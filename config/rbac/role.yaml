@@ -5,6 +5,16 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - batch
   resources:
   - jobs
@@ -26,6 +36,7 @@ rules:
   - batch.tutorial.kubebuilder.io
   resources:
   - cronjobs
+  - kunals
   verbs:
   - create
   - delete
@@ -38,12 +49,14 @@ rules:
   - batch.tutorial.kubebuilder.io
   resources:
   - cronjobs/finalizers
+  - kunals/finalizers
   verbs:
   - update
 - apiGroups:
   - batch.tutorial.kubebuilder.io
   resources:
   - cronjobs/status
+  - kunals/status
   verbs:
   - get
   - patch

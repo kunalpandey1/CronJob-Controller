@@ -1,0 +1,9 @@
+apiVersion: batch.tutorial.kubebuilder.io/v1alpha1
+kind: Kunal
+metadata:
+  labels:
+    app.kubernetes.io/name: project
+    app.kubernetes.io/managed-by: kustomize
+  name: kunal-sample
+spec:
+  # TODO(user): Add fields here

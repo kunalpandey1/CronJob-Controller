@@ -1,0 +1,7 @@
+apiVersion: batch.tutorial.kubebuilder.io/v1alpha1
+kind: Kunal
+metadata:
+  name: kunal-demo
+  namespace: default
+spec:
+  name: "test"

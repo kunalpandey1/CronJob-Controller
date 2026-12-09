@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	batchv1 "tutorial.kubebuilder.io/project/api/v1"
+	batchv1alpha1 "tutorial.kubebuilder.io/project/api/v1alpha1"
 	"tutorial.kubebuilder.io/project/internal/controller"
 	webhookv1 "tutorial.kubebuilder.io/project/internal/webhook/v1"
 	// +kubebuilder:scaffold:imports
@@ -50,6 +51,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(batchv1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -204,6 +206,13 @@ func main() {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "CronJob")
 			os.Exit(1)
 		}
+	}
+	if err := (&controller.KunalReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "kunal")
+		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
 
